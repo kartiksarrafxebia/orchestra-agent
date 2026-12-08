@@ -1,0 +1,12 @@
+langchain>=1.5
+langchain-core>=1.0
+langchain-openai>=1.0
+langgraph>=1.0
+python-dotenv>=1.0
+rich>=13
+requests
+Jinja2
+fastapi
+uvicorn[standard]
+# Only needed for PROVIDER=ollama:
+# langchain-ollama>=1.0

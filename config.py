@@ -1,6 +1,7 @@
 
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -64,11 +65,12 @@ def get_llm(provider: str | None = None, model: str | None = None, temperature: 
         )
     api_key = env(p.key_env) if p.key_env else "ollama"
     if p.key_env and not api_key:
-        raise RuntimeError(f"{p.key_env} is not set. Add it to the .env file (see .env.example).")
+        raise RuntimeError(f"{p.key_env} is not set. Create a .env file in the project folder "
+                           f"(copy .env.example) and add {p.key_env}=<your key>.")
     rpm = int(env("REQUESTS_PER_MINUTE", str(p.rpm)))
     limiter = InMemoryRateLimiter(requests_per_second=rpm / 60, check_every_n_seconds=0.2, max_bucket_size=3)
     base_url = env("BASE_URL") or p.base_url  # BASE_URL lets you point at any other OpenAI-compatible server
-    headers = {"X-Title": "Calculator"} if p.name == "openrouter" else None
+    headers = {"X-Title": "Orchestra Agent"} if p.name == "openrouter" else None
     extra = {}
     # Reasoning models (gpt-oss) can spend the whole capped answer on thinking and return nothing.
     if "gpt-oss" in model_id or env("REASONING_EFFORT"):
@@ -87,6 +89,29 @@ def get_llm(provider: str | None = None, model: str | None = None, temperature: 
         rate_limiter=limiter,   # paces requests so quick questions don't trip the per-minute limit
         default_headers=headers,
     )
+
+
+
+@lru_cache(maxsize=1)
+def get_shared_llm():
+    """One chat model for the orchestra agent and both child agents.
+
+    Sharing it means one rate limiter paces *all* their requests together, so a question that
+    passes through several agents doesn't burst past the provider's per-minute limit.
+
+    Parallel tool calls are switched off: free models sometimes call the same child agent twice at
+    once, which doubles the model calls for no benefit. Every agent here has tools, so this is safe."""
+    llm = get_llm()
+    if isinstance(llm, ChatOpenAI):
+        update = {"model_kwargs": {**llm.model_kwargs, "parallel_tool_calls": False}}
+        p, _ = provider_settings()
+        if p.name == "groq" and not env("REQUESTS_PER_MINUTE"):
+            # Groq's free tier allows 30 requests/minute; the real limit is 8,000 tokens/minute, which
+            # Groq enforces itself (the client waits and retries on 429). 12/min would add ~5 s per call.
+            update["rate_limiter"] = InMemoryRateLimiter(requests_per_second=25 / 60, check_every_n_seconds=0.1,
+                                                         max_bucket_size=5)
+        llm = llm.model_copy(update=update)
+    return llm
 
 
 def default_max_tokens(provider: str, model_id: str) -> str:
